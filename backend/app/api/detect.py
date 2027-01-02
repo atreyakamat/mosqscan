@@ -40,20 +40,31 @@ def _fail(status_code: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code, detail={"error_code": code, "message": message})
 
 
+_NOT_FOUND = "Detection not found"
+_RECORD = "record.json"
+
+
+def _duration_error(data: bytes, suffix: str) -> str | None:
+    with tempfile.NamedTemporaryFile(suffix=suffix) as tmp:
+        tmp.write(data)
+        tmp.flush()
+        return validate_video_duration(tmp.name)[1]
+
+
 def _dataset_root() -> Path:
     return Path(settings.MEDIA_STORAGE_PATH) / "larvae_dataset"
 
 
 def _owned_record(detection_id: str, user_id: str) -> tuple[Path, dict]:
     if not re.fullmatch(r"[0-9a-f]{32}", detection_id):
-        raise _fail(404, "NOT_FOUND", "Detection not found")
+        raise _fail(404, "NOT_FOUND", _NOT_FOUND)
     folder = _dataset_root() / detection_id
     try:
-        record = json.loads((folder / "record.json").read_text())
+        record = json.loads((folder / _RECORD).read_text())
     except (OSError, ValueError):
-        raise _fail(404, "NOT_FOUND", "Detection not found")
+        raise _fail(404, "NOT_FOUND", _NOT_FOUND)
     if record.get("user_id") != user_id:
-        raise _fail(404, "NOT_FOUND", "Detection not found")
+        raise _fail(404, "NOT_FOUND", _NOT_FOUND)
     return folder, record
 
 
@@ -82,10 +93,7 @@ async def detect_larvae(
     if len(data) > limit:
         raise _fail(422, "FILE_TOO_LARGE", f"Video exceeds {settings.MAX_VIDEO_SIZE_MB}MB limit")
 
-    with tempfile.NamedTemporaryFile(suffix=suffix) as tmp:
-        tmp.write(data)
-        tmp.flush()
-        _, error = await run_in_threadpool(validate_video_duration, tmp.name)
+    error = await run_in_threadpool(_duration_error, data, suffix)
     if error == "VIDEO_TOO_SHORT":
         raise _fail(422, error, "The video must be at least 1 second.")
     if error == "VIDEO_TOO_LONG":
@@ -123,7 +131,7 @@ async def detect_larvae(
         "label": None,
         "result": result,
     }
-    (folder / "record.json").write_text(json.dumps(record))
+    (folder / _RECORD).write_text(json.dumps(record))
     return result
 
 
@@ -143,5 +151,5 @@ def label_detection(
     folder, record = _owned_record(detection_id, current_user.id)
     record["label"] = payload.label
     record["labelled_at"] = datetime.now(timezone.utc).isoformat()
-    (folder / "record.json").write_text(json.dumps(record))
+    (folder / _RECORD).write_text(json.dumps(record))
     return {"detection_id": detection_id, "label": payload.label}

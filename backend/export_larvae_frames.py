@@ -14,15 +14,17 @@ from pathlib import Path
 
 import cv2
 
+EXPORT_LABELS = ("aedes", "anopheles", "culex", "not_larva")
+
 
 def export(media: Path, every: int) -> dict[str, int]:
     counts: dict[str, int] = {}
     for record_file in sorted((media / "larvae_dataset").glob("*/record.json")):
         record = json.loads(record_file.read_text())
         label = record.get("label")
-        if not label or label == "unsure":
+        if label not in EXPORT_LABELS:
             continue
-        target = media / "larvae_frames" / label
+        target = media / "larvae_frames" / EXPORT_LABELS[EXPORT_LABELS.index(label)]
         target.mkdir(parents=True, exist_ok=True)
         capture = cv2.VideoCapture(str(record_file.parent / record["original"]))
         index = 0
@@ -41,7 +43,6 @@ def export(media: Path, every: int) -> dict[str, int]:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--every", type=int, default=5, help="keep one frame in N (default 5)")
-    parser.add_argument("--media", default=os.getenv("MEDIA_STORAGE_PATH", "/app/media"))
     args = parser.parse_args()
-    result = export(Path(args.media), max(1, args.every))
+    result = export(Path(os.getenv("MEDIA_STORAGE_PATH", "/app/media")), max(1, args.every))
     print(result or "No labelled clips found.")
