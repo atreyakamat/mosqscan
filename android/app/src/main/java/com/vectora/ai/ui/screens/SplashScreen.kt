@@ -32,9 +32,9 @@ fun SplashScreen(
     LaunchedEffect(Unit) {
         alphaAnim.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 600)
+            animationSpec = tween(durationMillis = 200)
         )
-        delay(600)
+        delay(100)
         onNavigateNext()
     }
 

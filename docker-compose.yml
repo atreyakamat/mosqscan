@@ -65,6 +65,7 @@ services:
       CONCURRENT_INFERENCE_LIMIT: 1
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-gemma3:4b}
+      YOLO_SERVICE_URL: http://yolo:8001
     command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
     volumes:
       - media_storage:/app/media
@@ -87,16 +88,17 @@ services:
     container_name: vectora-yolo
     restart: unless-stopped
     ports:
-      - "${YOLO_API_BIND:-0.0.0.0:8001}:8001"
+      - "${YOLO_API_BIND:-127.0.0.1:8001}:8001"
     environment:
-      YOLO_MODEL_PATH: /models/yolov8n.pt
-      YOLO_MODEL_NAME: yolov8n
+      YOLO_MODEL_PATH: ${YOLO_MODEL_PATH:-}
+      YOLO_MODEL_NAME: ${YOLO_MODEL_NAME:-}
+      YOLO_CONFIDENCE: ${YOLO_CONFIDENCE:-0.25}
       YOLO_RESULTS_DIR: /results
       YOLO_FRAME_INTERVAL_SECONDS: ${YOLO_FRAME_INTERVAL_SECONDS:-0.5}
       YOLO_MAX_VIDEO_SECONDS: ${YOLO_MAX_VIDEO_SECONDS:-300}
       YOLO_MAX_UPLOAD_MB: ${YOLO_MAX_UPLOAD_MB:-100}
     volumes:
-      - yolo_models:/models
+      - ./yolo-service/models:/models:ro
       - yolo_results:/results
     networks:
       - vectora_net
@@ -145,6 +147,9 @@ services:
       context: ./web
       dockerfile: Dockerfile
     container_name: vectora-web
+    # web/ is an unlinked submodule and empty after cloning; opt in with --profile web
+    profiles:
+      - web
     restart: unless-stopped
     depends_on:
       backend:
@@ -203,13 +208,10 @@ volumes:
     driver: local
   media_storage:
     driver: local
-  yolo_models:
-    driver: local
   yolo_results:
     driver: local
   ollama_data:
     name: mosqscan_ollama_data
-    external: true
 
 networks:
   vectora_net:

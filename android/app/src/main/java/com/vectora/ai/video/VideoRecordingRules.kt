@@ -6,16 +6,19 @@ import kotlin.math.round
  * Enforces strict video recording and validation rules for mosquito larvae locomotion.
  *
  * Requirements:
- * - Minimum duration: 3.0 seconds
+ * - Minimum duration: 1.0 seconds
  * - Maximum duration: 5.0 seconds
- * - Recording can stop manually after 3.0 seconds
+ * - Recording can stop manually after 1.0 seconds
  * - Recording must stop automatically at 5.0 seconds
- * - Videos outside [3.0, 5.0] must be rejected
+ * - Videos outside [1.0, 5.5] must be rejected
  */
 object VideoRecordingRules {
 
-    const val MIN_DURATION_SECONDS: Float = 3.0f
+    const val MIN_DURATION_SECONDS: Float = 1.0f
     const val MAX_DURATION_SECONDS: Float = 5.0f
+
+    /** Encoders overshoot the 5s auto-stop slightly, so finished files get this much slack. */
+    const val MAX_ACCEPTED_SECONDS: Float = 5.5f
 
     enum class ErrorCode {
         VIDEO_TOO_SHORT,
@@ -46,7 +49,7 @@ object VideoRecordingRules {
     }
 
     /**
-     * Validate recorded duration against 3.0s – 5.0s boundaries.
+     * Validate recorded duration against 1s – 5s boundaries.
      * Rounds to 2 decimal places to match decoded media accuracy.
      */
     fun validateDuration(durationSeconds: Float): ValidationResult {
@@ -66,9 +69,9 @@ object VideoRecordingRules {
                 isValid = false,
                 durationSeconds = rounded,
                 errorCode = ErrorCode.VIDEO_TOO_SHORT,
-                message = "The video must be at least 3 seconds (actual: ${rounded}s)."
+                message = "The video must be at least 1 second (actual: ${rounded}s)."
             )
-            rounded > MAX_DURATION_SECONDS -> ValidationResult(
+            rounded > MAX_ACCEPTED_SECONDS -> ValidationResult(
                 isValid = false,
                 durationSeconds = rounded,
                 errorCode = ErrorCode.VIDEO_TOO_LONG,

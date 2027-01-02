@@ -1,155 +1,151 @@
 package com.vectora.ai.ui.screens
 
 import android.Manifest
-import android.app.Activity
-import android.content.Intent
+import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.widget.MediaController
 import android.widget.VideoView
-import android.provider.Settings
-import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
-import androidx.camera.video.Recorder
-import androidx.camera.video.VideoCapture
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
-import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
-import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.vectora.ai.data.local.db.SubmissionDao
 import com.vectora.ai.data.local.db.SubmissionEntity
 import com.vectora.ai.data.remote.ServerClientManager
+import com.vectora.ai.data.remote.dto.LarvaeLabelRequest
+import com.vectora.ai.data.remote.dto.YoloVideoResponse
+import com.vectora.ai.video.VideoPreprocessor
+import com.vectora.ai.video.VideoRecordingRules
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
-import com.vectora.ai.ui.theme.*
-import com.vectora.ai.video.VideoRecordingRules
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
+
+private data class Analysis(val response: YoloVideoResponse, val annotated: File)
+
+private val Labels = listOf(
+    "aedes" to "Aedes",
+    "anopheles" to "Anopheles",
+    "culex" to "Culex",
+    "not_larva" to "Not a larva",
+    "unsure" to "Unsure"
+)
+
+private class SignInRequired : Exception("Sign in to analyse clips.")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LarvaeCaptureScreen(
     submissionDao: SubmissionDao,
-    serverClientManager: ServerClientManager? = null,
+    serverClientManager: ServerClientManager,
     onBack: () -> Unit,
-    onVideoRecorded: (submissionId: String) -> Unit
+    onNavigateToAuth: () -> Unit
 ) {
     val context = LocalContext.current
-    val activity = context as? Activity
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val coroutineScope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope()
 
-    var cameraPermissionGranted by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        )
+    var clip by remember { mutableStateOf<File?>(null) }
+    var analysis by remember { mutableStateOf<Analysis?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var needsSignIn by remember { mutableStateOf(false) }
+    var savedLabel by remember { mutableStateOf<String?>(null) }
+
+    fun reset() {
+        clip = null
+        analysis = null
+        error = null
+        needsSignIn = false
+        savedLabel = null
     }
-    var permissionRequestedOnce by remember { mutableStateOf(false) }
 
-    val cameraLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        cameraPermissionGranted = isGranted
-        permissionRequestedOnce = true
-    }
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                cameraPermissionGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            reset()
+            try {
+                val file = withContext(Dispatchers.IO) { copyToCache(context, uri) }
+                val check = withContext(Dispatchers.IO) { VideoPreprocessor.validateVideoFile(file) }
+                if (check.isValid) clip = file else error = check.message
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Could not open that video"
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(Unit) {
-        if (!cameraPermissionGranted) {
-            cameraLauncher.launch(Manifest.permission.CAMERA)
-        }
-    }
-
-    val isPermanentlyDenied = remember(cameraPermissionGranted, permissionRequestedOnce) {
-        if (!cameraPermissionGranted && permissionRequestedOnce && activity != null) {
-            !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
-        } else {
-            false
-        }
-    }
-
-    var isRecording by remember { mutableStateOf(false) }
-    var elapsedSeconds by remember { mutableStateOf(0.0f) }
-    var recordedDuration by remember { mutableStateOf<Float?>(null) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var isSaving by remember { mutableStateOf(false) }
-    var cameraAvailable by remember { mutableStateOf(true) }
-    var detectionBusy by remember { mutableStateOf(false) }
-    var detectionSummary by remember { mutableStateOf<String?>(null) }
-    var detectionVideoPath by remember { mutableStateOf<String?>(null) }
-    var recording by remember { mutableStateOf<androidx.camera.video.Recording?>(null) }
-    var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
-    var processedVideoUrl by remember { mutableStateOf<String?>(null) }
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) coroutineScope.launch {
+    fun analyse(file: File) {
+        busy = true
+        error = null
+        needsSignIn = false
+        scope.launch {
             try {
-                val file = File(context.cacheDir, "selected_${UUID.randomUUID()}.mp4")
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use { output -> input.copyTo(output) } }
-                        ?: throw IllegalStateException("Unable to read selected video")
-                }
-                detectionVideoPath = file.absolutePath
-                recordedDuration = 0f
-                uploadMessage = "Selected video ready"
-            } catch (e: Exception) { errorMessage = e.message ?: "Could not open selected video" }
+                val result = withContext(Dispatchers.IO) { runDetection(context, serverClientManager, file) }
+                analysis = result
+                withContext(Dispatchers.IO) { submissionDao.insert(historyEntry(result)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SignInRequired) {
+                needsSignIn = true
+                error = e.message
+            } catch (e: Exception) {
+                error = e.message ?: "Analysis failed"
+            } finally {
+                busy = false
+            }
         }
     }
 
-    // Recording timer with strict 5-second automatic stop
-    LaunchedEffect(isRecording) {
-        if (isRecording) {
-            elapsedSeconds = 0.0f
-            errorMessage = null
-            while (isRecording && elapsedSeconds < VideoRecordingRules.MAX_DURATION_SECONDS) {
-                delay(100)
-                elapsedSeconds += 0.1f
-                if (VideoRecordingRules.mustStopAutomatically(elapsedSeconds)) {
-                    // Strict auto-stop at 5.0 seconds
-                    elapsedSeconds = VideoRecordingRules.MAX_DURATION_SECONDS
-                    recording?.stop()
-                    break
+    fun label(result: Analysis, value: String) {
+        scope.launch {
+            try {
+                val response = withContext(Dispatchers.IO) {
+                    serverClientManager.getService()
+                        .labelDetection(result.response.detectionId, LarvaeLabelRequest(value))
                 }
+                check(response.isSuccessful) { "Could not save label (HTTP ${response.code()})" }
+                savedLabel = value
+                error = null
+                withContext(Dispatchers.IO) { submissionDao.insert(historyEntry(result, value)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "Could not save label"
             }
         }
     }
@@ -157,432 +153,264 @@ fun LarvaeCaptureScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Larvae Video Capture", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
+                title = { Text("Larvae clip") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 }
             )
         }
-    ) { paddingValues ->
-        if (!cameraPermissionGranted) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(paddingValues)
-                    .background(MaterialTheme.colorScheme.background),
-                contentAlignment = Alignment.Center
-            ) {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(24.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            error?.let {
+                Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                        Text(it, color = MaterialTheme.colorScheme.onErrorContainer)
+                        if (needsSignIn) TextButton(onClick = onNavigateToAuth) { Text("Sign in") }
+                    }
+                }
+            }
+
+            val current = clip
+            val result = analysis
+            if (current == null) {
+                Recorder(onRecorded = { reset(); clip = it }, onError = { error = it })
+                OutlinedButton(onClick = { picker.launch("video/*") }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.VideoLibrary, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Choose a saved video")
+                }
+            } else {
+                // Keyed so the player reloads when the annotated video replaces the raw clip.
+                key(result?.annotated ?: current) { Player(result?.annotated ?: current) }
+
+                if (result == null) {
+                    Button(
+                        onClick = { analyse(current) },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().height(56.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .background(VectoraTealContainer, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Videocam,
-                                contentDescription = null,
-                                tint = VectoraTeal,
-                                modifier = Modifier.size(28.dp)
+                        Text(if (busy) "Analysing…" else "Analyse clip")
+                    }
+                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                } else {
+                    DetectionSummary(result.response)
+                    Text("Your identification", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Saved with the clip on your server for fine-tuning. See the Guide tab for larva traits.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Labels.forEach { (value, title) ->
+                            FilterChip(
+                                selected = savedLabel == value,
+                                onClick = { label(result, value) },
+                                label = { Text(title) }
                             )
                         }
-
-                        Text(
-                            text = "Camera Permission Required",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = VectoraSlate900
-                        )
-
-                        Text(
-                            text = "Camera access is needed to record larvae locomotion videos (3.0s – 5.0s) for research.",
-                            fontSize = 13.sp,
-                            color = VectoraSlate700,
-                            lineHeight = 18.sp,
-                            textAlign = TextAlign.Center
-                        )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        if (isPermanentlyDenied) {
-                            Button(
-                                onClick = {
-                                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                        data = Uri.fromParts("package", context.packageName, null)
-                                    }
-                                    context.startActivity(intent)
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = VectoraTeal)
-                            ) {
-                                Text("Open Settings", fontWeight = FontWeight.SemiBold)
-                            }
-                        } else {
-                            Button(
-                                onClick = { cameraLauncher.launch(Manifest.permission.CAMERA) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = VectoraTeal)
-                            ) {
-                                Text("Grant Camera Permission", fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-
-                        OutlinedButton(
-                            onClick = onBack,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Go Back")
-                        }
                     }
                 }
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(paddingValues)
-                    .background(Color.Black)
-            ) {
-            // CameraX Preview with graceful fallback
-            if (cameraAvailable) {
-                AndroidView(
-                    factory = { ctx ->
-                        val previewView = PreviewView(ctx)
-                        val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-                        cameraProviderFuture.addListener({
-                            try {
-                                val cameraProvider = cameraProviderFuture.get()
-                                val preview = Preview.Builder().build().also {
-                                    it.setSurfaceProvider(previewView.surfaceProvider)
-                                }
-                                val recorder = Recorder.Builder().setQualitySelector(QualitySelector.from(Quality.SD)).build()
-                                val capture = VideoCapture.withOutput(recorder)
-                                videoCapture = capture
-                                val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
-                                cameraProvider.unbindAll()
-                                cameraProvider.bindToLifecycle(
-                                    lifecycleOwner,
-                                    cameraSelector,
-                                    preview,
-                                    capture
-                                )
-                            } catch (e: Exception) {
-                                Log.w("LarvaeCapture", "Camera preview unavailable: ${e.message}")
-                                cameraAvailable = false
-                            }
-                        }, ContextCompat.getMainExecutor(ctx))
-                        previewView
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            // Meniscus Alignment Guide
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // Water Meniscus Horizontal Alignment Line
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.85f)
-                        .height(2.dp)
-                        .background(Color.Cyan.copy(alpha = 0.8f))
-                )
-                Text(
-                    "Align water meniscus along this line",
-                    color = Color.Cyan.copy(alpha = 0.8f),
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-
-                Spacer(modifier = Modifier.height(32.dp))
-
-                // Larvae Observation Box
-                Box(
-                    modifier = Modifier
-                        .size(260.dp, 180.dp)
-                        .border(1.dp, Color.White.copy(alpha = 0.5f), MaterialTheme.shapes.small)
-                ) {
-                    Text(
-                        "Subsurface Larvae Observation Area",
-                        color = Color.White.copy(alpha = 0.6f),
-                        fontSize = 10.sp,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(6.dp)
-                    )
+                OutlinedButton(onClick = ::reset, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("New clip")
                 }
             }
-
-            // Top Status & Timer
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 16.dp)
-                    .background(Color.Black.copy(alpha = 0.7f), MaterialTheme.shapes.medium)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (isRecording) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .background(Color.Red, CircleShape)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        String.format("REC %.1fs / 5.0s", elapsedSeconds),
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
-                } else if (recordedDuration != null) {
-                    Text(
-                        String.format("Recorded: %.1fs (Target: 3.0s – 5.0s)", recordedDuration),
-                        color = Color.White,
-                        fontSize = 13.sp
-                    )
-                } else {
-                    Text(
-                        "Duration limit: 3.0s – 5.0s strictly",
-                        color = Color.White.copy(alpha = 0.8f),
-                        fontSize = 12.sp
-                    )
-                }
-            }
-
-            // Error display
-            errorMessage?.let { error ->
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 64.dp, start = 16.dp, end = 16.dp)
-                ) {
-                    Text(
-                        error,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-            }
-
-            // Bottom Controls
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.7f))
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                if (recordedDuration != null) {
-                    OutlinedButton(
-                        enabled = !detectionBusy && serverClientManager != null,
-                        onClick = {
-                            detectionBusy = true
-                            detectionSummary = null
-                            coroutineScope.launch {
-                                try {
-                                    val videoFile = detectionVideoPath?.let(::File)
-                                        ?: throw IllegalStateException("Recorded video file was not found")
-                                    val part = MultipartBody.Part.createFormData("file", videoFile.name, videoFile.asRequestBody("video/mp4".toMediaType()))
-                                    val response = withContext(Dispatchers.IO) { serverClientManager!!.getService().detectVideo(part) }
-                                    if (!response.isSuccessful) throw IllegalStateException("Detection failed (HTTP ${response.code()})")
-                                    val result = response.body() ?: throw IllegalStateException("Detection returned no result")
-                                    val relative = result.processed_video["url"] ?: throw IllegalStateException("Processed video URL missing")
-                                    processedVideoUrl = if (relative.startsWith("http")) relative else serverClientManager!!.baseUrl.trimEnd('/') + relative
-                                    detectionSummary = "${result.processed_frames} sampled frames · " +
-                                        (result.total_detection_counts.entries.joinToString { "${it.key}: ${it.value}" }.ifBlank { "No objects detected" })
-                                } catch (e: Exception) {
-                                    detectionSummary = e.message ?: "Video detection failed"
-                                } finally {
-                                    detectionBusy = false
-                                }
-                            }
-                        }
-                    ) {
-                        if (detectionBusy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        else Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (detectionBusy) "Processing video…" else "Detect objects with YOLO")
-                    }
-                    detectionVideoPath?.let { path ->
-                        AndroidView(factory = { ctx -> VideoView(ctx).apply {
-                            setVideoURI(Uri.fromFile(File(path)))
-                            setMediaController(MediaController(ctx).also { it.setAnchorView(this) })
-                            setOnPreparedListener { start() }
-                        } }, modifier = Modifier.fillMaxWidth().height(160.dp))
-                    }
-                    OutlinedButton(onClick = { videoPicker.launch("video/*") }, enabled = !detectionBusy) { Text("Select video") }
-                    processedVideoUrl?.let { url ->
-                        AndroidView(factory = { ctx -> VideoView(ctx).apply {
-                            setVideoURI(Uri.parse(url))
-                            setMediaController(MediaController(ctx).also { it.setAnchorView(this) })
-                            setOnPreparedListener { start() }
-                            setOnErrorListener { _, _, _ -> uploadMessage = "Processed video playback failed"; true }
-                        } }, modifier = Modifier.fillMaxWidth().height(200.dp))
-                    }
-                    detectionSummary?.let { Text(it, color = Color.White, fontSize = 12.sp) }
-                    // Review mode
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                recordedDuration = null
-                                detectionVideoPath = null
-                                elapsedSeconds = 0.0f
-                                errorMessage = null
-                            },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Retake")
-                        }
-
-                        Button(
-                            onClick = {
-                                val duration = recordedDuration ?: 0.0f
-                                val validation = VideoRecordingRules.validateDuration(duration)
-                                if (!validation.isValid) {
-                                    errorMessage = validation.message ?: "Video duration invalid."
-                                    return@Button
-                                }
-
-                                isSaving = true
-                                coroutineScope.launch {
-                                    val subId = UUID.randomUUID().toString()
-                                    val entity = SubmissionEntity(
-                                        id = subId,
-                                        type = "larvae",
-                                        imagePath = null,
-                                        videoPath = "larvae_$subId.mp4",
-                                        predictedGenus = null, // Larvae unvalidated
-                                        confidence = null,
-                                        isUncertain = true,
-                                        modelVersion = "1.0.0",
-                                        processingTimeMs = null,
-                                        createdAt = System.currentTimeMillis(),
-                                        synced = false
-                                    )
-                                    withContext(Dispatchers.IO) {
-                                        submissionDao.insert(entity)
-                                    }
-                                    isSaving = false
-                                    onVideoRecorded(subId)
-                                }
-                            },
-                            enabled = !isSaving,
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                        ) {
-                            Text(if (isSaving) "Saving..." else "Submit Clip")
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                } else if (isRecording) {
-                    // Recording active: Stop button enabled only after 3.0s!
-                    val canStopManually = VideoRecordingRules.canStopManually(elapsedSeconds)
-
-                    Button(
-                        onClick = {
-                            if (canStopManually) {
-                                recording?.stop()
-                            }
-                        },
-                        enabled = canStopManually,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (canStopManually) Color.Red else Color.Gray
-                        ),
-                        modifier = Modifier.size(72.dp),
-                        shape = CircleShape
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .background(Color.White, MaterialTheme.shapes.extraSmall)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        if (canStopManually) "Tap to stop recording (or auto-stops at 5s)" else "Recording... Min 3s required to stop",
-                        color = Color.White,
-                        fontSize = 11.sp
-                    )
-                } else {
-                    // Ready to record
-                    IconButton(
-                        onClick = {
-                            val capture = videoCapture
-                            if (capture == null) { errorMessage = "Camera is not ready"; return@IconButton }
-                            val output = File(context.cacheDir, "yolo_${UUID.randomUUID()}.mp4")
-                            recording = capture.output.prepareRecording(context, FileOutputOptions.Builder(output).build())
-                                .start(ContextCompat.getMainExecutor(context)) { event ->
-                                    when (event) {
-                                        is VideoRecordEvent.Start -> { isRecording = true; elapsedSeconds = 0f }
-                                        is VideoRecordEvent.Finalize -> {
-                                            recording = null
-                                            isRecording = false
-                                            if (event.hasError()) { output.delete(); errorMessage = "Recording failed (${event.error})" }
-                                            else { detectionVideoPath = output.absolutePath; recordedDuration = elapsedSeconds }
-                                        }
-                                    }
-                                }
-                        },
-                        modifier = Modifier
-                            .size(72.dp)
-                            .background(Color.Red, CircleShape)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .background(Color.White, CircleShape)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        "Tap to start 3–5s recording",
-                        color = Color.White.copy(alpha = 0.8f),
-                        fontSize = 12.sp
-                    )
-                }
-            }
-        }
         }
     }
 }
+
+@Composable
+private fun DetectionSummary(response: YoloVideoResponse) {
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Detector: ${response.model}", style = MaterialTheme.typography.labelLarge)
+            Text(summarise(response), style = MaterialTheme.typography.titleMedium)
+            Text(
+                "A general-purpose model does not know mosquito larvae. Treat these labels as a pipeline test only.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun Player(file: File) {
+    AndroidView(
+        factory = { context ->
+            VideoView(context).apply {
+                setVideoURI(Uri.fromFile(file))
+                setMediaController(MediaController(context).also { it.setAnchorView(this) })
+                setOnPreparedListener { it.isLooping = true; start() }
+            }
+        },
+        modifier = Modifier.fillMaxWidth().height(360.dp).background(Color.Black)
+    )
+}
+
+@Composable
+private fun Recorder(onRecorded: (File) -> Unit, onError: (String) -> Unit) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var granted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
+    LaunchedEffect(Unit) { if (!granted) permission.launch(Manifest.permission.CAMERA) }
+
+    if (!granted) {
+        Button(onClick = { permission.launch(Manifest.permission.CAMERA) }, modifier = Modifier.fillMaxWidth()) {
+            Text("Allow camera to record")
+        }
+        return
+    }
+
+    var capture by remember { mutableStateOf<VideoCapture<androidx.camera.video.Recorder>?>(null) }
+    var recording by remember { mutableStateOf<Recording?>(null) }
+    var seconds by remember { mutableFloatStateOf(0f) }
+    val preview = remember { PreviewView(context) }
+
+    DisposableEffect(lifecycleOwner) {
+        val future = ProcessCameraProvider.getInstance(context)
+        var provider: ProcessCameraProvider? = null
+        var disposed = false
+        future.addListener({
+            if (disposed) return@addListener
+            try {
+                val recorder = androidx.camera.video.Recorder.Builder()
+                    .setQualitySelector(QualitySelector.from(Quality.SD))
+                    .build()
+                val video = VideoCapture.withOutput(recorder)
+                val view = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
+                provider = future.get().also {
+                    it.unbindAll()
+                    it.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, view, video)
+                }
+                capture = video
+            } catch (e: Exception) {
+                onError("Camera unavailable. You can still choose a saved video.")
+            }
+        }, ContextCompat.getMainExecutor(context))
+        onDispose {
+            disposed = true
+            recording?.stop()
+            provider?.unbindAll()
+        }
+    }
+
+    Box(Modifier.fillMaxWidth().height(420.dp).clip(MaterialTheme.shapes.large)) {
+        AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
+        Surface(
+            color = Color.Black.copy(alpha = 0.6f),
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier.align(Alignment.TopCenter).padding(12.dp)
+        ) {
+            Text(
+                if (recording != null) String.format("REC %.1fs / 5s", seconds) else "Record 1–5 seconds",
+                color = Color.White,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+        val isRecording = recording != null
+        LargeFloatingActionButton(
+            onClick = {
+                val active = recording
+                if (active != null) {
+                    if (VideoRecordingRules.canStopManually(seconds)) active.stop()
+                } else {
+                    val video = capture ?: return@LargeFloatingActionButton
+                    val file = File(context.cacheDir, "larvae_${UUID.randomUUID()}.mp4")
+                    val options = FileOutputOptions.Builder(file)
+                        .setDurationLimitMillis((VideoRecordingRules.MAX_DURATION_SECONDS * 1000).toLong())
+                        .build()
+                    seconds = 0f
+                    recording = video.output.prepareRecording(context, options)
+                        .start(ContextCompat.getMainExecutor(context)) { event ->
+                            seconds = event.recordingStats.recordedDurationNanos / 1_000_000_000f
+                            if (event is VideoRecordEvent.Finalize) {
+                                recording = null
+                                // Hitting the 5s limit is reported as an "error" but the file is complete.
+                                val complete = !event.hasError() ||
+                                    event.error == VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED
+                                val check = VideoRecordingRules.validateDuration(seconds)
+                                when {
+                                    complete && check.isValid -> onRecorded(file)
+                                    else -> {
+                                        file.delete()
+                                        onError(check.message ?: "Recording failed (${event.error})")
+                                    }
+                                }
+                            }
+                        }
+                }
+            },
+            containerColor = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp)
+        ) {
+            Icon(
+                if (isRecording) Icons.Default.Stop else Icons.Default.Videocam,
+                contentDescription = if (isRecording) "Stop recording" else "Start recording"
+            )
+        }
+    }
+}
+
+private fun copyToCache(context: Context, uri: Uri): File {
+    val file = File(context.cacheDir, "selected_${UUID.randomUUID()}.mp4")
+    context.contentResolver.openInputStream(uri).use { input ->
+        requireNotNull(input)
+        file.outputStream().use { input.copyTo(it) }
+    }
+    return file
+}
+
+private suspend fun runDetection(context: Context, server: ServerClientManager, clip: File): Analysis {
+    val part = MultipartBody.Part.createFormData("file", clip.name, clip.asRequestBody("video/mp4".toMediaType()))
+    val response = server.getService().detectLarvae(part)
+    if (response.code() == 401) throw SignInRequired()
+    val body = response.body()
+    check(response.isSuccessful && body != null) {
+        when (response.code()) {
+            422 -> "The server rejected this clip. Use a 1–5 second video."
+            503 -> "The detection service is not running."
+            else -> "Analysis failed (HTTP ${response.code()})"
+        }
+    }
+    val video = server.getService().detectionVideo(body.detectionId)
+    val stream = video.body()
+    check(video.isSuccessful && stream != null) { "Could not download the annotated video" }
+    val file = File(context.filesDir, "detection_${body.detectionId}.mp4")
+    stream.byteStream().use { input -> file.outputStream().use { input.copyTo(it) } }
+    return Analysis(body, file)
+}
+
+private fun summarise(response: YoloVideoResponse): String {
+    val found = response.totalDetectionCounts.entries.joinToString { "${it.key} ×${it.value}" }
+    return "${response.processedFrames} frames checked · " + found.ifBlank { "nothing detected" }
+}
+
+private fun historyEntry(analysis: Analysis, label: String? = null) = SubmissionEntity(
+    id = analysis.response.detectionId,
+    type = "larvae",
+    imagePath = null,
+    videoPath = analysis.annotated.absolutePath,
+    predictedGenus = label?.takeIf { it in setOf("aedes", "anopheles", "culex") },
+    confidence = null,
+    isUncertain = true,
+    modelVersion = analysis.response.model,
+    processingTimeMs = null,
+    createdAt = analysis.annotated.lastModified(),
+    synced = true,
+    remoteId = analysis.response.detectionId,
+    aiExplanation = summarise(analysis.response)
+)

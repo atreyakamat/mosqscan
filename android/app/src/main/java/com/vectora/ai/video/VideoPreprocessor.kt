@@ -10,7 +10,7 @@ object VideoPreprocessor {
 
     /**
      * Inspect a recorded video file on disk, decode its duration via MediaMetadataRetriever,
-     * and validate against strict 3.0s - 5.0s boundaries.
+     * and validate against strict 1s - 5s boundaries.
      */
     fun validateVideoFile(file: File): VideoRecordingRules.ValidationResult {
         if (!file.exists() || file.length() == 0L) {

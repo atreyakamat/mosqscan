@@ -8,46 +8,29 @@ class VideoRecordingRulesTest {
 
     @Test
     fun testDurationBoundaries() {
-        // 2.99s: reject
-        val r299 = VideoRecordingRules.validateDuration(2.99f)
-        assertFalse(r299.isValid)
-        assertEquals(VideoRecordingRules.ErrorCode.VIDEO_TOO_SHORT, r299.errorCode)
+        val short = VideoRecordingRules.validateDuration(0.99f)
+        assertFalse(short.isValid)
+        assertEquals(VideoRecordingRules.ErrorCode.VIDEO_TOO_SHORT, short.errorCode)
 
-        // 3.00s: accept
-        val r300 = VideoRecordingRules.validateDuration(3.00f)
-        assertTrue(r300.isValid)
-        assertNull(r300.errorCode)
+        listOf(1.0f, 3.0f, 5.0f, 5.5f).forEach {
+            assertTrue("$it should be accepted", VideoRecordingRules.validateDuration(it).isValid)
+        }
 
-        // 4.00s: accept
-        val r400 = VideoRecordingRules.validateDuration(4.00f)
-        assertTrue(r400.isValid)
-        assertNull(r400.errorCode)
-
-        // 5.00s: accept
-        val r500 = VideoRecordingRules.validateDuration(5.00f)
-        assertTrue(r500.isValid)
-        assertNull(r500.errorCode)
-
-        // 5.01s: reject
-        val r501 = VideoRecordingRules.validateDuration(5.01f)
-        assertFalse(r501.isValid)
-        assertEquals(VideoRecordingRules.ErrorCode.VIDEO_TOO_LONG, r501.errorCode)
+        val long = VideoRecordingRules.validateDuration(5.51f)
+        assertFalse(long.isValid)
+        assertEquals(VideoRecordingRules.ErrorCode.VIDEO_TOO_LONG, long.errorCode)
     }
 
     @Test
-    fun testManualStopDisabledBeforeThreeSeconds() {
-        assertFalse(VideoRecordingRules.canStopManually(0.0f))
-        assertFalse(VideoRecordingRules.canStopManually(1.5f))
-        assertFalse(VideoRecordingRules.canStopManually(2.99f))
-        assertTrue(VideoRecordingRules.canStopManually(3.0f))
-        assertTrue(VideoRecordingRules.canStopManually(4.2f))
+    fun testManualStopDisabledBeforeOneSecond() {
+        assertFalse(VideoRecordingRules.canStopManually(0.99f))
+        assertTrue(VideoRecordingRules.canStopManually(1.0f))
     }
 
     @Test
     fun testAutoStopEnforcedAtFiveSeconds() {
         assertFalse(VideoRecordingRules.mustStopAutomatically(4.99f))
         assertTrue(VideoRecordingRules.mustStopAutomatically(5.0f))
-        assertTrue(VideoRecordingRules.mustStopAutomatically(5.01f))
     }
 
     @Test

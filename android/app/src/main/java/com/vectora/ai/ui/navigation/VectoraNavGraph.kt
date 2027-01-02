@@ -68,6 +68,9 @@ fun VectoraNavGraph(
         // Main Screen: Exactly two options (Adult Mosquito and Mosquito Larvae)
         composable(Screen.Main.route) {
             MainScreen(
+                submissionDao = activeDao,
+                serverClientManager = serverClientManager,
+                onSelectSubmission = { id -> navController.navigate(Screen.Result.createRoute(id)) },
                 onNavigateToAdultCapture = { navController.navigate(Screen.AdultCapture.route) },
                 onNavigateToLarvaeCapture = { navController.navigate(Screen.LarvaeCapture.route) },
                 onNavigateToSettings = { navController.navigate(Screen.Settings.route) }
@@ -133,17 +136,13 @@ fun VectoraNavGraph(
             )
         }
 
-        // Mosquito Larvae Capture Screen (Strict 3-5s limit, research-only)
+        // Mosquito Larvae Capture Screen (1-5s clip, research-only)
         composable(Screen.LarvaeCapture.route) {
             LarvaeCaptureScreen(
                 submissionDao = activeDao,
                 serverClientManager = serverClientManager,
                 onBack = { navController.popBackStack() },
-                onVideoRecorded = { id ->
-                    navController.navigate(Screen.Result.createRoute(id)) {
-                        popUpTo(Screen.Main.route)
-                    }
-                }
+                onNavigateToAuth = { navController.navigate(Screen.Auth.route) }
             )
         }
 

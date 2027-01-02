@@ -318,7 +318,7 @@ fun DashboardScreen(
                     Spacer(modifier = Modifier.width(14.dp))
                     Column {
                         Text("Record Larvae Video (Research)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text("3–5s Locomotion clip • Meniscus guide • Research only", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("1–5s Locomotion clip • Meniscus guide • Research only", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

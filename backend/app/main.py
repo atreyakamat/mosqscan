@@ -9,7 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import admin, adult, assistant, auth, dashboard, larvae, models, submissions
+from app.api import admin, adult, assistant, auth, dashboard, detect, larvae, models, submissions
 from app.config import settings
 from app.core.exceptions import VectoraException
 from app.db.base import Base
@@ -124,6 +124,7 @@ def health_check():
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(adult.router, prefix="/api/v1")
 app.include_router(larvae.router, prefix="/api/v1")
+app.include_router(detect.router, prefix="/api/v1")
 app.include_router(models.router, prefix="/api/v1")
 app.include_router(dashboard.router, prefix="/api/v1")
 app.include_router(submissions.router, prefix="/api/v1")

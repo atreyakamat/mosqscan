@@ -1,7 +1,5 @@
 package com.vectora.ai.ui.screens
 
-import android.graphics.BitmapFactory
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,11 +13,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.vectora.ai.ui.components.speciesFor
 import com.vectora.ai.data.local.db.SubmissionDao
 import com.vectora.ai.data.local.db.SubmissionEntity
 import kotlinx.coroutines.flow.collectLatest
@@ -31,7 +31,7 @@ import java.util.*
 @Composable
 fun HistoryScreen(
     submissionDao: SubmissionDao,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onSelectSubmission: (String) -> Unit
 ) {
     var submissions by remember { mutableStateOf<List<SubmissionEntity>>(emptyList()) }
@@ -71,8 +71,10 @@ fun HistoryScreen(
             TopAppBar(
                 title = { Text("Scan History", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        }
                     }
                 }
             )
@@ -149,36 +151,23 @@ fun HistoryScreen(
                         ListItem(
                             modifier = Modifier.clickable { onSelectSubmission(item.id) },
                             leadingContent = {
-                                if (item.imagePath != null && File(item.imagePath).exists()) {
-                                    val bmp = remember(item.imagePath) {
-                                        BitmapFactory.decodeFile(item.imagePath)
-                                    }
-                                    if (bmp != null) {
-                                        Image(
-                                            bitmap = bmp.asImageBitmap(),
+                                val thumbnail: Any? = item.imagePath?.let(::File)?.takeIf { it.exists() }
+                                    ?: speciesFor(item.predictedGenus)?.image
+                                Box(
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(MaterialTheme.shapes.small)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (thumbnail != null) {
+                                        AsyncImage(
+                                            model = thumbnail,
                                             contentDescription = "Specimen",
                                             contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(52.dp)
-                                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                                            modifier = Modifier.fillMaxSize()
                                         )
                                     } else {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(52.dp)
-                                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(Icons.Default.BugReport, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                        }
-                                    }
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(52.dp)
-                                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
                                         Icon(
                                             if (item.type == "adult") Icons.Default.BugReport else Icons.Default.Videocam,
                                             contentDescription = null,
@@ -195,7 +184,7 @@ fun HistoryScreen(
                                             else if (item.isUncertain) "Uncertain Identification"
                                             else item.predictedGenus?.replaceFirstChar { it.uppercase() } ?: "Unknown Genus"
                                         } else {
-                                            "Larvae Video Recording"
+                                            "Larvae clip" + (item.predictedGenus?.let { " · " + it.replaceFirstChar(Char::uppercase) } ?: "")
                                         },
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 14.sp

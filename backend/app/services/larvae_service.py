@@ -29,9 +29,9 @@ def validate_video_duration(file_path: str) -> tuple[float, str | None]:
     Error codes:
         - "VIDEO_CORRUPTED": file is unreadable or not a valid video
         - "VIDEO_INVALID_DURATION": duration cannot be determined
-        - "VIDEO_TOO_SHORT": duration < 3.0s
-        - "VIDEO_TOO_LONG": duration > 5.0s
-        - None: duration is 3.0 ≤ d ≤ 5.0 (valid)
+        - "VIDEO_TOO_SHORT": duration < LARVAE_MIN_VIDEO_SECONDS
+        - "VIDEO_TOO_LONG": duration > LARVAE_MAX_VIDEO_SECONDS
+        - None: duration is within limits
     """
     # 1. Verify OpenCV can open and decode frames (catches corrupted/truncated media)
     try:
@@ -80,9 +80,9 @@ def validate_video_duration(file_path: str) -> tuple[float, str | None]:
         duration = frame_count / fps
 
     rounded_duration = round(duration, 2)
-    if rounded_duration < 3.0:
+    if rounded_duration < settings.LARVAE_MIN_VIDEO_SECONDS:
         return duration, "VIDEO_TOO_SHORT"
-    if rounded_duration > 5.0:
+    if rounded_duration > settings.LARVAE_MAX_VIDEO_SECONDS:
         return duration, "VIDEO_TOO_LONG"
     return duration, None
 
@@ -118,7 +118,7 @@ async def process_larvae_submission(
     if error_code == "VIDEO_TOO_SHORT":
         raise VideoException(
             "VIDEO_TOO_SHORT",
-            "The video must be at least 3 seconds.",
+            "The video must be at least 1 second.",
         )
     if error_code == "VIDEO_TOO_LONG":
         raise VideoException(

@@ -55,7 +55,8 @@ class ServerClientManager(
     private fun rebuildClient() {
         try {
             val logging = HttpLoggingInterceptor().apply {
-                level = HttpLoggingInterceptor.Level.BODY
+                // BODY would buffer and print every uploaded photo and video.
+                level = HttpLoggingInterceptor.Level.BASIC
             }
 
             val okHttpClient = OkHttpClient.Builder()
