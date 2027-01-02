@@ -137,6 +137,7 @@ fun VectoraNavGraph(
         composable(Screen.LarvaeCapture.route) {
             LarvaeCaptureScreen(
                 submissionDao = activeDao,
+                serverClientManager = serverClientManager,
                 onBack = { navController.popBackStack() },
                 onVideoRecorded = { id ->
                     navController.navigate(Screen.Result.createRoute(id)) {

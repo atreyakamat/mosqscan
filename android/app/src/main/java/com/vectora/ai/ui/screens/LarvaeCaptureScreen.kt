@@ -5,12 +5,20 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.widget.MediaController
+import android.widget.VideoView
 import android.provider.Settings
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
+import androidx.camera.video.Recorder
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
@@ -38,6 +46,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.vectora.ai.data.local.db.SubmissionDao
 import com.vectora.ai.data.local.db.SubmissionEntity
+import com.vectora.ai.data.remote.ServerClientManager
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import com.vectora.ai.ui.theme.*
 import com.vectora.ai.video.VideoRecordingRules
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +62,7 @@ import java.util.UUID
 @Composable
 fun LarvaeCaptureScreen(
     submissionDao: SubmissionDao,
+    serverClientManager: ServerClientManager? = null,
     onBack: () -> Unit,
     onVideoRecorded: (submissionId: String) -> Unit
 ) {
@@ -102,6 +115,26 @@ fun LarvaeCaptureScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
     var cameraAvailable by remember { mutableStateOf(true) }
+    var detectionBusy by remember { mutableStateOf(false) }
+    var detectionSummary by remember { mutableStateOf<String?>(null) }
+    var detectionVideoPath by remember { mutableStateOf<String?>(null) }
+    var recording by remember { mutableStateOf<androidx.camera.video.Recording?>(null) }
+    var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+    var processedVideoUrl by remember { mutableStateOf<String?>(null) }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) coroutineScope.launch {
+            try {
+                val file = File(context.cacheDir, "selected_${UUID.randomUUID()}.mp4")
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+                        ?: throw IllegalStateException("Unable to read selected video")
+                }
+                detectionVideoPath = file.absolutePath
+                recordedDuration = 0f
+                uploadMessage = "Selected video ready"
+            } catch (e: Exception) { errorMessage = e.message ?: "Could not open selected video" }
+        }
+    }
 
     // Recording timer with strict 5-second automatic stop
     LaunchedEffect(isRecording) {
@@ -114,8 +147,7 @@ fun LarvaeCaptureScreen(
                 if (VideoRecordingRules.mustStopAutomatically(elapsedSeconds)) {
                     // Strict auto-stop at 5.0 seconds
                     elapsedSeconds = VideoRecordingRules.MAX_DURATION_SECONDS
-                    isRecording = false
-                    recordedDuration = VideoRecordingRules.MAX_DURATION_SECONDS
+                    recording?.stop()
                     break
                 }
             }
@@ -248,12 +280,16 @@ fun LarvaeCaptureScreen(
                                 val preview = Preview.Builder().build().also {
                                     it.setSurfaceProvider(previewView.surfaceProvider)
                                 }
+                                val recorder = Recorder.Builder().setQualitySelector(QualitySelector.from(Quality.SD)).build()
+                                val capture = VideoCapture.withOutput(recorder)
+                                videoCapture = capture
                                 val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
                                 cameraProvider.unbindAll()
                                 cameraProvider.bindToLifecycle(
                                     lifecycleOwner,
                                     cameraSelector,
-                                    preview
+                                    preview,
+                                    capture
                                 )
                             } catch (e: Exception) {
                                 Log.w("LarvaeCapture", "Camera preview unavailable: ${e.message}")
@@ -371,6 +407,53 @@ fun LarvaeCaptureScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 if (recordedDuration != null) {
+                    OutlinedButton(
+                        enabled = !detectionBusy && serverClientManager != null,
+                        onClick = {
+                            detectionBusy = true
+                            detectionSummary = null
+                            coroutineScope.launch {
+                                try {
+                                    val videoFile = detectionVideoPath?.let(::File)
+                                        ?: throw IllegalStateException("Recorded video file was not found")
+                                    val part = MultipartBody.Part.createFormData("file", videoFile.name, videoFile.asRequestBody("video/mp4".toMediaType()))
+                                    val response = withContext(Dispatchers.IO) { serverClientManager!!.getService().detectVideo(part) }
+                                    if (!response.isSuccessful) throw IllegalStateException("Detection failed (HTTP ${response.code()})")
+                                    val result = response.body() ?: throw IllegalStateException("Detection returned no result")
+                                    val relative = result.processed_video["url"] ?: throw IllegalStateException("Processed video URL missing")
+                                    processedVideoUrl = if (relative.startsWith("http")) relative else serverClientManager!!.baseUrl.trimEnd('/') + relative
+                                    detectionSummary = "${result.processed_frames} sampled frames · " +
+                                        (result.total_detection_counts.entries.joinToString { "${it.key}: ${it.value}" }.ifBlank { "No objects detected" })
+                                } catch (e: Exception) {
+                                    detectionSummary = e.message ?: "Video detection failed"
+                                } finally {
+                                    detectionBusy = false
+                                }
+                            }
+                        }
+                    ) {
+                        if (detectionBusy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (detectionBusy) "Processing video…" else "Detect objects with YOLO")
+                    }
+                    detectionVideoPath?.let { path ->
+                        AndroidView(factory = { ctx -> VideoView(ctx).apply {
+                            setVideoURI(Uri.fromFile(File(path)))
+                            setMediaController(MediaController(ctx).also { it.setAnchorView(this) })
+                            setOnPreparedListener { start() }
+                        } }, modifier = Modifier.fillMaxWidth().height(160.dp))
+                    }
+                    OutlinedButton(onClick = { videoPicker.launch("video/*") }, enabled = !detectionBusy) { Text("Select video") }
+                    processedVideoUrl?.let { url ->
+                        AndroidView(factory = { ctx -> VideoView(ctx).apply {
+                            setVideoURI(Uri.parse(url))
+                            setMediaController(MediaController(ctx).also { it.setAnchorView(this) })
+                            setOnPreparedListener { start() }
+                            setOnErrorListener { _, _, _ -> uploadMessage = "Processed video playback failed"; true }
+                        } }, modifier = Modifier.fillMaxWidth().height(200.dp))
+                    }
+                    detectionSummary?.let { Text(it, color = Color.White, fontSize = 12.sp) }
                     // Review mode
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -379,6 +462,7 @@ fun LarvaeCaptureScreen(
                         OutlinedButton(
                             onClick = {
                                 recordedDuration = null
+                                detectionVideoPath = null
                                 elapsedSeconds = 0.0f
                                 errorMessage = null
                             },
@@ -436,8 +520,7 @@ fun LarvaeCaptureScreen(
                     Button(
                         onClick = {
                             if (canStopManually) {
-                                isRecording = false
-                                recordedDuration = elapsedSeconds
+                                recording?.stop()
                             }
                         },
                         enabled = canStopManually,
@@ -464,7 +547,21 @@ fun LarvaeCaptureScreen(
                     // Ready to record
                     IconButton(
                         onClick = {
-                            isRecording = true
+                            val capture = videoCapture
+                            if (capture == null) { errorMessage = "Camera is not ready"; return@IconButton }
+                            val output = File(context.cacheDir, "yolo_${UUID.randomUUID()}.mp4")
+                            recording = capture.output.prepareRecording(context, FileOutputOptions.Builder(output).build())
+                                .start(ContextCompat.getMainExecutor(context)) { event ->
+                                    when (event) {
+                                        is VideoRecordEvent.Start -> { isRecording = true; elapsedSeconds = 0f }
+                                        is VideoRecordEvent.Finalize -> {
+                                            recording = null
+                                            isRecording = false
+                                            if (event.hasError()) { output.delete(); errorMessage = "Recording failed (${event.error})" }
+                                            else { detectionVideoPath = output.absolutePath; recordedDuration = elapsedSeconds }
+                                        }
+                                    }
+                                }
                         },
                         modifier = Modifier
                             .size(72.dp)

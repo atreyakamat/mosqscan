@@ -24,6 +24,10 @@ interface VectoraApiService {
     @GET("health")
     suspend fun healthCheck(): Response<HealthResponse>
 
+    @Multipart
+    @POST("detect/video")
+    suspend fun detectVideo(@Part file: MultipartBody.Part): Response<YoloVideoResponse>
+
     @GET("api/v1/models/health")
     suspend fun modelHealth(): Response<ModelHealthResponse>
 
