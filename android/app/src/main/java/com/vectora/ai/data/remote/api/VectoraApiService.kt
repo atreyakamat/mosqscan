@@ -3,6 +3,7 @@ package com.vectora.ai.data.remote.api
 import com.vectora.ai.data.remote.dto.*
 import okhttp3.MultipartBody
 import okhttp3.RequestBody
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.*
 
@@ -25,8 +26,18 @@ interface VectoraApiService {
     suspend fun healthCheck(): Response<HealthResponse>
 
     @Multipart
-    @POST("detect/video")
-    suspend fun detectVideo(@Part file: MultipartBody.Part): Response<YoloVideoResponse>
+    @POST("api/v1/larvae/detect")
+    suspend fun detectLarvae(@Part file: MultipartBody.Part): Response<YoloVideoResponse>
+
+    @Streaming
+    @GET("api/v1/larvae/detections/{id}/video")
+    suspend fun detectionVideo(@Path("id") id: String): Response<ResponseBody>
+
+    @POST("api/v1/larvae/detections/{id}/label")
+    suspend fun labelDetection(
+        @Path("id") id: String,
+        @Body request: LarvaeLabelRequest
+    ): Response<ResponseBody>
 
     @GET("api/v1/models/health")
     suspend fun modelHealth(): Response<ModelHealthResponse>

@@ -51,6 +51,13 @@ class Settings(BaseSettings):
     MAX_IMAGE_SIZE_MB: int = 20
     MAX_VIDEO_SIZE_MB: int = 100
 
+    # YOLO larvae detection service
+    YOLO_SERVICE_URL: str = "http://localhost:8001"
+    YOLO_TIMEOUT_SECONDS: float = 180.0
+    LARVAE_MIN_VIDEO_SECONDS: float = 1.0
+    # Clips are 1-5s in the app. Phone encoders overshoot the 5s auto-stop slightly.
+    LARVAE_MAX_VIDEO_SECONDS: float = 5.5
+
     # Rate limiting
     LOGIN_RATE_LIMIT_ATTEMPTS: int = 5
     LOGIN_RATE_LIMIT_WINDOW_SECONDS: int = 900  # 15 minutes

@@ -3,7 +3,9 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import subprocess
 import tempfile
+import threading
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,8 +19,11 @@ from ultralytics import YOLO
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("mosqscan.yolo")
-MODEL_PATH = Path(os.getenv("YOLO_MODEL_PATH", "/models/yolov8n.pt"))
-MODEL_NAME = os.getenv("YOLO_MODEL_NAME", "yolov8n")
+# Drop fine-tuned weights into yolo-service/models/ and set YOLO_MODEL_PATH=/models/best.pt.
+# With no path set, the generic COCO model baked into the image is used.
+DEFAULT_MODEL_PATH = "/opt/weights/yolo11n.pt"
+MODEL_PATH = Path(os.getenv("YOLO_MODEL_PATH") or DEFAULT_MODEL_PATH)
+MODEL_NAME = os.getenv("YOLO_MODEL_NAME") or MODEL_PATH.stem
 RESULTS_DIR = Path(os.getenv("YOLO_RESULTS_DIR", "/results"))
 MAX_UPLOAD_BYTES = int(os.getenv("YOLO_MAX_UPLOAD_MB", "100")) * 1024 * 1024
 MAX_VIDEO_SECONDS = float(os.getenv("YOLO_MAX_VIDEO_SECONDS", "300"))
@@ -26,6 +31,7 @@ FRAME_INTERVAL = max(0.1, float(os.getenv("YOLO_FRAME_INTERVAL_SECONDS", "0.5"))
 CONFIDENCE = float(os.getenv("YOLO_CONFIDENCE", "0.25"))
 INFERENCE_SIZE = int(os.getenv("YOLO_IMAGE_SIZE", "640"))
 model: YOLO | None = None
+model_lock = threading.Lock()  # ultralytics models are not thread-safe
 
 
 class HealthResponse(BaseModel):
@@ -63,7 +69,7 @@ async def lifespan(_: FastAPI):
     global model
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     if not MODEL_PATH.is_file():
-        raise RuntimeError(f"YOLO model weights not found at {MODEL_PATH}; mount weights into /models")
+        raise RuntimeError(f"YOLO model weights not found at {MODEL_PATH}; put them in yolo-service/models/")
     model = YOLO(str(MODEL_PATH), task="detect")
     logger.info("Loaded YOLO model %s from %s on CPU", MODEL_NAME, MODEL_PATH)
     yield
@@ -77,17 +83,17 @@ def health() -> HealthResponse:
     return HealthResponse(status="healthy", model_loaded=model is not None, model=MODEL_NAME)
 
 
-async def save_upload(upload: UploadFile, suffixes: tuple[str, ...]) -> Path:
+def save_upload(upload: UploadFile, suffixes: tuple[str, ...]) -> Path:
     suffix = Path(upload.filename or "upload").suffix.lower()
     if suffix not in suffixes:
         raise HTTPException(400, f"Unsupported file extension; accepted: {', '.join(suffixes)}")
-    if upload.content_type and not (upload.content_type.startswith("image/") if suffixes == (".jpg", ".jpeg", ".png", ".webp") else upload.content_type.startswith("video/")):
+    if upload.content_type and upload.content_type != "application/octet-stream" and not (upload.content_type.startswith("image/") if suffixes == (".jpg", ".jpeg", ".png", ".webp") else upload.content_type.startswith("video/")):
         raise HTTPException(400, "Unsupported content type")
     fd, path = tempfile.mkstemp(suffix=suffix)
     size = 0
     try:
         with os.fdopen(fd, "wb") as target:
-            while chunk := await upload.read(1024 * 1024):
+            while chunk := upload.file.read(1024 * 1024):
                 size += len(chunk)
                 if size > MAX_UPLOAD_BYTES:
                     raise HTTPException(413, "Upload exceeds configured size limit")
@@ -103,7 +109,8 @@ async def save_upload(upload: UploadFile, suffixes: tuple[str, ...]) -> Path:
 
 def detections_for(frame: Any) -> list[DetectionObject]:
     assert model is not None
-    result = model.predict(frame, device="cpu", conf=CONFIDENCE, imgsz=INFERENCE_SIZE, verbose=False)[0]
+    with model_lock:
+        result = model.predict(frame, device="cpu", conf=CONFIDENCE, imgsz=INFERENCE_SIZE, verbose=False)[0]
     detections = []
     for box in result.boxes:
         coords = [round(float(v), 2) for v in box.xyxy[0].tolist()]
@@ -111,9 +118,25 @@ def detections_for(frame: Any) -> list[DetectionObject]:
     return detections
 
 
+def to_h264(path: Path) -> None:
+    """OpenCV writes MPEG-4 Part 2, which many players reject. Re-encode to H.264."""
+    converted = path.with_suffix(".h264.mp4")
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", str(path), "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+             "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+             str(converted)],
+            check=True, timeout=120,
+        )
+        converted.replace(path)
+    except (OSError, subprocess.SubprocessError):
+        logger.exception("H.264 conversion failed; keeping the original encoding")
+        converted.unlink(missing_ok=True)
+
+
 @app.post("/detect/image")
-async def detect_image(file: UploadFile = File(...)) -> dict[str, Any]:
-    path = await save_upload(file, (".jpg", ".jpeg", ".png", ".webp"))
+def detect_image(file: UploadFile = File(...)) -> dict[str, Any]:
+    path = save_upload(file, (".jpg", ".jpeg", ".png", ".webp"))
     try:
         image = cv2.imread(str(path))
         if image is None:
@@ -126,8 +149,8 @@ async def detect_image(file: UploadFile = File(...)) -> dict[str, Any]:
 
 
 @app.post("/detect/video", response_model=VideoDetectionResponse)
-async def detect_video(file: UploadFile = File(...)) -> VideoDetectionResponse:
-    input_path = await save_upload(file, (".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"))
+def detect_video(file: UploadFile = File(...)) -> VideoDetectionResponse:
+    input_path = save_upload(file, (".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"))
     result_id = uuid.uuid4().hex
     output_path = RESULTS_DIR / f"{result_id}.mp4"
     capture = cv2.VideoCapture(str(input_path))
@@ -167,6 +190,9 @@ async def detect_video(file: UploadFile = File(...)) -> VideoDetectionResponse:
                 processed += 1
             writer.write(frame)
             frame_index += 1
+        writer.release()
+        writer = None
+        to_h264(output_path)
         logger.info("Video inference completed: %s, %d sampled frames", result_id, processed)
         return VideoDetectionResponse(success=True, model=MODEL_NAME, original_video={"filename": file.filename, "width": width, "height": height, "fps": round(fps, 3), "frame_count": frame_count}, processed_video={"filename": output_path.name, "url": f"/results/{output_path.name}"}, video_duration=round(duration, 3), processed_frames=processed, detections=detections, total_detection_counts=counts, unique_classes=sorted(counts))
     finally:

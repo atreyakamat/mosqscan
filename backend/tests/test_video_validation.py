@@ -10,9 +10,9 @@ from app.services.larvae_service import validate_video_duration
 from tests.conftest import create_test_video
 
 
-def test_video_boundary_2_99s_rejected():
-    """2.99s video must be rejected with VIDEO_TOO_SHORT."""
-    video_bytes = create_test_video(frames=299, fps=100)
+def test_video_boundary_0_99s_rejected():
+    """0.99s video must be rejected with VIDEO_TOO_SHORT."""
+    video_bytes = create_test_video(frames=99, fps=100)
     with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
         tmp.write(video_bytes)
         tmp_path = tmp.name
@@ -20,14 +20,14 @@ def test_video_boundary_2_99s_rejected():
     try:
         dur, err = validate_video_duration(tmp_path)
         assert err == "VIDEO_TOO_SHORT"
-        assert dur == pytest.approx(2.99, abs=0.01)
+        assert dur == pytest.approx(0.99, abs=0.01)
     finally:
         os.unlink(tmp_path)
 
 
-def test_video_boundary_3_00s_accepted():
-    """3.00s video must be accepted."""
-    video_bytes = create_test_video(frames=300, fps=100)
+def test_video_boundary_1_00s_accepted():
+    """1.00s video must be accepted."""
+    video_bytes = create_test_video(frames=100, fps=100)
     with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
         tmp.write(video_bytes)
         tmp_path = tmp.name
@@ -35,7 +35,7 @@ def test_video_boundary_3_00s_accepted():
     try:
         dur, err = validate_video_duration(tmp_path)
         assert err is None
-        assert dur == pytest.approx(3.00, abs=0.01)
+        assert dur == pytest.approx(1.00, abs=0.01)
     finally:
         os.unlink(tmp_path)
 
@@ -70,9 +70,9 @@ def test_video_boundary_5_00s_accepted():
         os.unlink(tmp_path)
 
 
-def test_video_boundary_5_01s_rejected():
-    """5.01s video must be rejected with VIDEO_TOO_LONG."""
-    video_bytes = create_test_video(frames=501, fps=100)
+def test_video_boundary_5_51s_rejected():
+    """5.51s video must be rejected (0.5s encoder overshoot is tolerated)."""
+    video_bytes = create_test_video(frames=551, fps=100)
     with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
         tmp.write(video_bytes)
         tmp_path = tmp.name
@@ -80,7 +80,7 @@ def test_video_boundary_5_01s_rejected():
     try:
         dur, err = validate_video_duration(tmp_path)
         assert err == "VIDEO_TOO_LONG"
-        assert dur == pytest.approx(5.01, abs=0.01)
+        assert dur == pytest.approx(5.51, abs=0.01)
     finally:
         os.unlink(tmp_path)
 
@@ -129,14 +129,14 @@ def test_variable_frame_rate_video_handled():
 
         dur, err = validate_video_duration(tmp_path)
         assert err is None
-        assert 3.0 <= dur <= 5.0
+        assert 1.0 <= dur <= 5.5
     finally:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
 
 
 def test_api_submit_video_too_short(client, test_user):
-    video_bytes = create_test_video(frames=200, fps=100)  # 2.0s
+    video_bytes = create_test_video(frames=50, fps=100)  # 0.5s
     res = client.post(
         "/api/v1/larvae/submit",
         headers=test_user["headers"],
@@ -146,7 +146,7 @@ def test_api_submit_video_too_short(client, test_user):
     data = res.json()
     assert data["success"] is False
     assert data["error_code"] == "VIDEO_TOO_SHORT"
-    assert "at least 3 seconds" in data["message"]
+    assert "at least 1 second" in data["message"]
 
 
 def test_api_submit_video_too_long(client, test_user):
@@ -273,8 +273,8 @@ def test_missing_duration_rejected():
 
 def test_false_client_duration_rejected(client, test_user):
     """Client asserting duration 4.0s but uploading 2.0s video must be rejected based on decoded media."""
-    # 2.0s video
-    video_bytes = create_test_video(frames=200, fps=100)
+    # 0.5s video
+    video_bytes = create_test_video(frames=50, fps=100)
     res = client.post(
         "/api/v1/larvae/submit",
         headers=test_user["headers"],

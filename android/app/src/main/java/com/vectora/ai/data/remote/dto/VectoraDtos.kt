@@ -77,14 +77,16 @@ data class YoloFrameDto(val frame: Int, val timestamp: Float, val objects: List<
 data class YoloVideoResponse(
     val success: Boolean,
     val model: String,
-    val original_video: Map<String, Any> = emptyMap(),
-    val processed_video: Map<String, String> = emptyMap(),
-    val video_duration: Float,
-    val processed_frames: Int,
+    @SerializedName("detection_id") val detectionId: String,
+    @SerializedName("processed_video") val processedVideo: Map<String, String> = emptyMap(),
+    @SerializedName("video_duration") val videoDuration: Float,
+    @SerializedName("processed_frames") val processedFrames: Int,
     val detections: List<YoloFrameDto>,
-    val total_detection_counts: Map<String, Int>,
-    val unique_classes: List<String>
+    @SerializedName("total_detection_counts") val totalDetectionCounts: Map<String, Int>,
+    @SerializedName("unique_classes") val uniqueClasses: List<String>
 )
+
+data class LarvaeLabelRequest(val label: String)
 
 data class ModelHealthResponse(
     val status: String,
@@ -136,17 +138,4 @@ data class DashboardStatsDto(
     @SerializedName("successful_identifications") val successfulIdentifications: Int,
     @SerializedName("uncertain_identifications") val uncertainIdentifications: Int,
     @SerializedName("failed_submissions") val failedSubmissions: Int
-)
-
-data class YoloObjectDto(val label: String, val confidence: Float, val bbox: List<Float>)
-data class YoloFrameDto(val frame: Int, val timestamp: Float, val objects: List<YoloObjectDto>)
-data class YoloVideoResponse(
-    val success: Boolean,
-    val model: String,
-    val video_duration: Float,
-    val processed_frames: Int,
-    val detections: List<YoloFrameDto>,
-    val total_detection_counts: Map<String, Int>,
-    val unique_classes: List<String>,
-    val processed_video: Map<String, String> = emptyMap()
 )

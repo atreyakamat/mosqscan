@@ -1,6 +1,7 @@
 package com.vectora.ai.ui.screens
 
-import android.graphics.BitmapFactory
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,12 +18,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.vectora.ai.data.local.db.SubmissionDao
+import com.vectora.ai.ui.components.speciesFor
 import com.vectora.ai.data.local.db.SubmissionEntity
 import com.vectora.ai.data.remote.ServerClientManager
 import com.vectora.ai.ui.theme.*
@@ -97,27 +100,37 @@ fun ResultScreen(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // 1. Specimen Photograph
-                sub.imagePath?.let { path ->
-                    val file = File(path)
-                    if (file.exists()) {
-                        val bitmap = remember(path) { BitmapFactory.decodeFile(path) }
-                        if (bitmap != null) {
-                            Card(
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(220.dp)
-                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                            ) {
-                                Image(
-                                    bitmap = bitmap.asImageBitmap(),
-                                    contentDescription = "Specimen Photograph",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(RoundedCornerShape(12.dp))
+                // 1. Your photograph
+                sub.imagePath?.let(::File)?.takeIf { it.exists() }?.let { file ->
+                    AsyncImage(
+                        model = file,
+                        contentDescription = "Specimen Photograph",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp)
+                            .clip(MaterialTheme.shapes.large)
+                    )
+                }
+
+                // Reference photo for whatever was identified
+                val reference = speciesFor(sub.predictedGenus)
+                if (reference != null && (sub.type == "larvae" || !sub.isUncertain)) {
+                    ElevatedCard(shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Image(
+                                painter = painterResource(reference.image),
+                                contentDescription = "Reference ${reference.scientificName}",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(96.dp).clip(MaterialTheme.shapes.medium)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text("Compare with reference", style = MaterialTheme.typography.labelMedium)
+                                Text(reference.scientificName, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    if (sub.type == "larvae") reference.larva else reference.adult,
+                                    style = MaterialTheme.typography.bodySmall
                                 )
                             }
                         }
@@ -270,7 +283,8 @@ fun ResultScreen(
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                "Model is not field-validated. Locomotion clip recorded within 3–5 second limit and preserved strictly for research.",
+                                (sub.aiExplanation ?: "Larvae clip saved for research.") +
+                                    "\nThe detector is not a validated larvae classifier.",
                                 fontSize = 12.sp,
                                 color = VectoraSlate700
                             )
@@ -396,6 +410,9 @@ private fun ScoreRow(
     barColor: Color
 ) {
     val s = score ?: 0f
+    var target by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(s) { target = s.coerceIn(0f, 1f) }
+    val animated by animateFloatAsState(target, animationSpec = tween(500), label = "score")
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -410,7 +427,7 @@ private fun ScoreRow(
             )
         }
         LinearProgressIndicator(
-            progress = { s.coerceIn(0f, 1f) },
+            progress = { animated },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(6.dp)
